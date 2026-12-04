@@ -1,0 +1,130 @@
+"""SD1.5 cross-attention explainability -- a from-scratch reimplementation of DAAM.
+
+Generates an image with Stable Diffusion 1.5 while capturing the cross-attention
+maps, then builds a per-word heatmap grid showing which image regions each prompt
+word conditioned. See README.md for the full explanation.
+"""
+
+import math
+import os
+
+import matplotlib
+
+matplotlib.use("Agg")  # no GUI backend: save figures to disk instead of showing them
+import matplotlib.pyplot as plt
+import torch
+import torch.nn.functional as F
+from diffusers import StableDiffusionPipeline
+from diffusers.models.attention_processor import AttnProcessor2_0
+
+from attn_processor import ExplainabilityAttnProcessor
+
+MODEL_ID = "sd-legacy/stable-diffusion-v1-5"
+PROMPT = "a photo of an astronaut riding a horse on mars"
+SIZE = 64          # common resolution all attention layers are resized to before averaging
+OUT_DIR = "images"
+
+
+def load_pipeline():
+    pipe = StableDiffusionPipeline.from_pretrained(MODEL_ID, dtype=torch.float16)
+    return pipe.to("cuda")
+
+
+def install_capturing_processors(unet):
+    """Swap every cross-attention (attn2) processor for a capturing one; keep self-attn fast.
+
+    Returns the dict of capturing instances so their maps can be read after generation.
+    """
+    captured, new = {}, {}
+    for name in unet.attn_processors:
+        if name.endswith("attn2.processor"):      # cross-attention (image <-> text)
+            proc = ExplainabilityAttnProcessor()
+            captured[name] = proc
+            new[name] = proc
+        else:                                     # attn1 (self-attention): leave untouched
+            new[name] = AttnProcessor2_0()
+    unet.set_attn_processor(new)                  # requires ALL keys (attn1 + attn2)
+    return captured
+
+
+def aggregate_maps(captured, size=SIZE):
+    """Collapse every captured layer into a single (77, size, size) tensor of per-token maps.
+
+    For each layer: keep the conditional CFG half, average over heads, average over the
+    denoising steps, then upscale to a common size. Finally average across all layers.
+    """
+    accum, count = None, 0
+    for proc in captured.values():
+        per_step = []
+        for m in proc.attention_maps:                      # (2*heads, hw, 77)
+            cond = m.reshape(2, -1, m.shape[1], 77)[1]      # conditional half -> (heads, hw, 77)
+            per_step.append(cond.mean(dim=0))               # average heads -> (hw, 77)
+        avg = torch.stack(per_step).mean(dim=0)             # average timesteps -> (hw, 77)
+
+        res = int(avg.shape[0] ** 0.5)                      # 64, 32, 16 or 8
+        maps2d = avg.T.reshape(1, 77, res, res).float()     # tokens as channels for interpolate
+        up = F.interpolate(maps2d, size=(size, size), mode="bilinear", align_corners=False)
+        accum = up if accum is None else accum + up
+        count += 1
+    return (accum / count).squeeze(0)                       # (77, size, size)
+
+
+def group_tokens_into_words(tokenizer, prompt):
+    """Return [(word, [token indices])], merging BPE sub-tokens (a word ends in '</w>')."""
+    ids = tokenizer(prompt).input_ids
+    toks = tokenizer.convert_ids_to_tokens(ids)
+    eos = ids.index(tokenizer.eos_token_id)                 # first EOS = end of real prompt
+    words, cur_ids, cur_txt = [], [], ""
+    for i in range(1, eos):                                 # skip BOS; stop before EOS/padding
+        cur_ids.append(i)
+        cur_txt += toks[i].replace("</w>", "")
+        if toks[i].endswith("</w>"):
+            words.append((cur_txt, cur_ids))
+            cur_ids, cur_txt = [], ""
+    return words
+
+
+def plot_word_grid(image, all_maps, words, path):
+    """Save a grid of heatmap overlays, one per prompt word."""
+    w, h = image.size
+    ncols = 4
+    nrows = math.ceil(len(words) / ncols)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(4 * ncols, 4 * nrows))
+    axes = axes.flatten()
+
+    for ax, (word, tids) in zip(axes, words):
+        hm = all_maps[tids].mean(dim=0)                     # BPE: average a word's sub-token maps
+        hm = (hm - hm.min()) / (hm.max() - hm.min())        # normalize per word so each is visible
+        hm_big = F.interpolate(
+            hm[None, None], size=(h, w), mode="bilinear", align_corners=False
+        ).squeeze().numpy()
+        ax.imshow(image)
+        ax.imshow(hm_big, cmap="jet", alpha=0.5)
+        ax.set_title(word)
+        ax.axis("off")
+
+    for ax in axes[len(words):]:                            # hide empty cells in the last row
+        ax.axis("off")
+
+    fig.tight_layout()
+    fig.savefig(path)
+
+
+def main():
+    os.makedirs(OUT_DIR, exist_ok=True)
+
+    pipe = load_pipeline()
+    captured = install_capturing_processors(pipe.unet)
+
+    image = pipe(PROMPT).images[0]
+    image.save(os.path.join(OUT_DIR, "generated.png"))
+
+    all_maps = aggregate_maps(captured)
+    words = group_tokens_into_words(pipe.tokenizer, PROMPT)
+    plot_word_grid(image, all_maps, words, os.path.join(OUT_DIR, "grid.png"))
+
+    print(f"Done. Wrote {OUT_DIR}/generated.png and {OUT_DIR}/grid.png")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,19 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# VSCode folder
+.vscode
+
+# Generated images during testing (only top-level; curated README images in images/ ARE tracked)
+/*.png
+
+# Hugging Face model cache (if HF_HOME points inside the repo)
+.cache/
