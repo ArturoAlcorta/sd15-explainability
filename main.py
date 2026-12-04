@@ -13,6 +13,7 @@ import matplotlib
 
 matplotlib.use("Agg")  # no GUI backend: save figures to disk instead of showing them
 import matplotlib.pyplot as plt
+import numpy as np
 import torch
 import torch.nn.functional as F
 from diffusers import StableDiffusionPipeline
@@ -86,8 +87,13 @@ def group_tokens_into_words(tokenizer, prompt):
     return words
 
 
-def plot_word_grid(image, all_maps, words, path):
-    """Save a grid of heatmap overlays, one per prompt word."""
+def plot_word_grid(image, all_maps, words, path, tau=None):
+    """Save a grid of heatmap overlays, one per prompt word.
+
+    If ``tau`` is given (in [0, 1]), overlay a hard BINARY mask instead of the soft
+    heatmap: a pixel is "on" when its normalized attribution >= tau (DAAM Eq. 8,
+    where the threshold is tau * max and each word's map is max-normalized to 1).
+    """
     w, h = image.size
     ncols = 4
     nrows = math.ceil(len(words) / ncols)
@@ -96,12 +102,17 @@ def plot_word_grid(image, all_maps, words, path):
 
     for ax, (word, tids) in zip(axes, words):
         hm = all_maps[tids].mean(dim=0)                     # BPE: average a word's sub-token maps
-        hm = (hm - hm.min()) / (hm.max() - hm.min())        # normalize per word so each is visible
+        hm = (hm - hm.min()) / (hm.max() - hm.min())        # normalize per word (max -> 1)
         hm_big = F.interpolate(
             hm[None, None], size=(h, w), mode="bilinear", align_corners=False
         ).squeeze().numpy()
         ax.imshow(image)
-        ax.imshow(hm_big, cmap="jet", alpha=0.5)
+        if tau is None:
+            ax.imshow(hm_big, cmap="jet", alpha=0.5)        # soft heatmap
+        else:
+            mask = hm_big >= tau                            # binary: on/off per pixel
+            overlay = np.ma.masked_where(~mask, mask)       # hide the "off" pixels -> image shows through
+            ax.imshow(overlay, cmap="autumn", alpha=0.6, vmin=0, vmax=1)
         ax.set_title(word)
         ax.axis("off")
 
@@ -121,6 +132,8 @@ def parse_args():
     p.add_argument("-s", "--steps", type=int, default=DEFAULT_STEPS, help="number of denoising steps")
     p.add_argument("--size", type=int, default=DEFAULT_SIZE, help="common resolution for aggregating attention")
     p.add_argument("--seed", type=int, default=None, help="random seed for reproducible generation")
+    p.add_argument("--tau", type=float, default=None,
+                   help="if set (0-1), also save a BINARY grid thresholded at tau*max (DAAM Eq. 8)")
     p.add_argument("-o", "--out", default=DEFAULT_OUT, help="output directory for the images")
     return p.parse_args()
 
@@ -143,7 +156,12 @@ def main():
     words = group_tokens_into_words(pipe.tokenizer, args.prompt)
     plot_word_grid(image, all_maps, words, os.path.join(args.out, "grid.png"))
 
-    print(f"Done. Wrote {args.out}/generated.png and {args.out}/grid.png")
+    outputs = ["generated.png", "grid.png"]
+    if args.tau is not None:
+        plot_word_grid(image, all_maps, words, os.path.join(args.out, "grid_binary.png"), tau=args.tau)
+        outputs.append("grid_binary.png")
+
+    print(f"Done. Wrote {', '.join(os.path.join(args.out, f) for f in outputs)}")
 
 
 if __name__ == "__main__":

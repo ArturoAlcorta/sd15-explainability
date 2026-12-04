@@ -22,6 +22,12 @@ Prompt: `a photo of an astronaut riding a horse on mars`
 
 Notice how **astronaut** lights up the helmet and torso, **horse** the animal's body, **riding** the contact zone between them, and **mars** the whole background/terrain. Function words like *a*, *of*, *an* and *on* have no clear visual referent and scatter toward the image borders — which matches the paper's finding that determiners and conjunctions attend diffusely while nouns and verbs localize sharply.
 
+### Binary masks
+
+Pass `--tau` to also get a hard, thresholded version (DAAM Eq. 8): a pixel is "on" when its attribution ≥ `tau · max`. With `tau = 0.4` (the paper's best value) the soft heatmaps collapse into crisp blobs, turning the attribution into a rough unsupervised segmentation.
+
+![binary grid](images/grid_binary.png)
+
 ## Installation
 
 Requires an NVIDIA GPU with CUDA and [`uv`](https://github.com/astral-sh/uv). The first run downloads the SD1.5 weights (~4 GB) from the Hugging Face Hub.
@@ -48,6 +54,7 @@ CLI options (`--help`):
 | `-s`, `--steps` | `50` | number of denoising steps |
 | `--size` | `64` | common resolution for aggregating attention |
 | `--seed` | random | seed for reproducible generation |
+| `--tau` | off | if set (0–1), also save a binary-mask grid thresholded at `tau·max` (DAAM Eq. 8) |
 | `-o`, `--out` | `images` | output directory |
 
 ## How it works
