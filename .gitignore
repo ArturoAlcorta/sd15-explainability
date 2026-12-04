@@ -17,3 +17,4 @@ wheels/
 
 # Hugging Face model cache (if HF_HOME points inside the repo)
 .cache/
+.hermes.md
