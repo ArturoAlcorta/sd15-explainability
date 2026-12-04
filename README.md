@@ -35,9 +35,20 @@ uv sync
 
 # Generate the image and the per-word heatmap grid (written to images/)
 uv run python main.py
+
+# ...or analyze any prompt, with options:
+uv run python main.py --prompt "a red sports car on a mountain road" --steps 50 --seed 0
 ```
 
-To analyze a different prompt, edit the `PROMPT` constant at the top of `main.py`.
+CLI options (`--help`):
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-p`, `--prompt` | astronaut demo | text prompt to generate and explain |
+| `-s`, `--steps` | `50` | number of denoising steps |
+| `--size` | `64` | common resolution for aggregating attention |
+| `--seed` | random | seed for reproducible generation |
+| `-o`, `--out` | `images` | output directory |
 
 ## How it works
 

@@ -5,6 +5,7 @@ maps, then builds a per-word heatmap grid showing which image regions each promp
 word conditioned. See README.md for the full explanation.
 """
 
+import argparse
 import math
 import os
 
@@ -20,9 +21,10 @@ from diffusers.models.attention_processor import AttnProcessor2_0
 from attn_processor import ExplainabilityAttnProcessor
 
 MODEL_ID = "sd-legacy/stable-diffusion-v1-5"
-PROMPT = "a photo of an astronaut riding a horse on mars"
-SIZE = 64          # common resolution all attention layers are resized to before averaging
-OUT_DIR = "images"
+DEFAULT_PROMPT = "a photo of an astronaut riding a horse on mars"
+DEFAULT_SIZE = 64   # common resolution all attention layers are resized to before averaging
+DEFAULT_STEPS = 50
+DEFAULT_OUT = "images"
 
 
 def load_pipeline():
@@ -47,7 +49,7 @@ def install_capturing_processors(unet):
     return captured
 
 
-def aggregate_maps(captured, size=SIZE):
+def aggregate_maps(captured, size=DEFAULT_SIZE):
     """Collapse every captured layer into a single (77, size, size) tensor of per-token maps.
 
     For each layer: keep the conditional CFG half, average over heads, average over the
@@ -110,20 +112,38 @@ def plot_word_grid(image, all_maps, words, path):
     fig.savefig(path)
 
 
+def parse_args():
+    p = argparse.ArgumentParser(
+        description="Per-word cross-attention heatmaps for Stable Diffusion 1.5 (DAAM).",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    p.add_argument("-p", "--prompt", default=DEFAULT_PROMPT, help="text prompt to generate and explain")
+    p.add_argument("-s", "--steps", type=int, default=DEFAULT_STEPS, help="number of denoising steps")
+    p.add_argument("--size", type=int, default=DEFAULT_SIZE, help="common resolution for aggregating attention")
+    p.add_argument("--seed", type=int, default=None, help="random seed for reproducible generation")
+    p.add_argument("-o", "--out", default=DEFAULT_OUT, help="output directory for the images")
+    return p.parse_args()
+
+
 def main():
-    os.makedirs(OUT_DIR, exist_ok=True)
+    args = parse_args()
+    os.makedirs(args.out, exist_ok=True)
 
     pipe = load_pipeline()
     captured = install_capturing_processors(pipe.unet)
 
-    image = pipe(PROMPT).images[0]
-    image.save(os.path.join(OUT_DIR, "generated.png"))
+    generator = None
+    if args.seed is not None:
+        generator = torch.Generator(device="cuda").manual_seed(args.seed)
 
-    all_maps = aggregate_maps(captured)
-    words = group_tokens_into_words(pipe.tokenizer, PROMPT)
-    plot_word_grid(image, all_maps, words, os.path.join(OUT_DIR, "grid.png"))
+    image = pipe(args.prompt, num_inference_steps=args.steps, generator=generator).images[0]
+    image.save(os.path.join(args.out, "generated.png"))
 
-    print(f"Done. Wrote {OUT_DIR}/generated.png and {OUT_DIR}/grid.png")
+    all_maps = aggregate_maps(captured, size=args.size)
+    words = group_tokens_into_words(pipe.tokenizer, args.prompt)
+    plot_word_grid(image, all_maps, words, os.path.join(args.out, "grid.png"))
+
+    print(f"Done. Wrote {args.out}/generated.png and {args.out}/grid.png")
 
 
 if __name__ == "__main__":
